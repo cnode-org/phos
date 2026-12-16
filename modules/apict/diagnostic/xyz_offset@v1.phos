@@ -1,0 +1,11 @@
+module diagnostic.xyz_offset @ 1
+
+canonical fn apply_xyz(color: xyz) -> xyz
+requires {
+  input.transfer: linear
+  input.range: extended
+  output.transfer: linear
+  output.range: extended
+} {
+  return xyz(color.x, color.y + 0.02, color.z + 0.03)
+}

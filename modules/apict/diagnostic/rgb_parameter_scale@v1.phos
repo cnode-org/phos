@@ -1,0 +1,16 @@
+module diagnostic.rgb_parameter_scale @ 1
+
+parameter amount: number {
+  default: 1
+  range: -10..10
+}
+
+canonical fn apply_rgb(color: rgb) -> rgb
+requires {
+  input.transfer: linear
+  input.range: extended
+  output.transfer: linear
+  output.range: extended
+} {
+  return color * amount
+}

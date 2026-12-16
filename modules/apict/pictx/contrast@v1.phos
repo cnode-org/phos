@@ -1,0 +1,72 @@
+module ocl.pictx.contrast @ 1
+
+const epsilon: number = 0.000001
+
+parameter amount: number {
+  default: 0
+  range: -50..50
+}
+
+fn beta_bump_023_125(value: number) -> number {
+  let x = clamp(value, epsilon, 0.999999)
+  return pow(x, 2.875) * pow(1 - x, 9.625) / 0.0011815191317403675
+}
+
+fn beta_bump_060_35(value: number) -> number {
+  let x = clamp(value, epsilon, 0.999999)
+  return pow(x, 2.1) * pow(1 - x, 1.4000000000000001) / 0.09484219872515709
+}
+
+fn linear_to_srgb_like(value: number) -> number {
+  let v = clamp(value, 0, 1)
+  return if v <= 0.0031308 {
+    v * 12.92
+  } else {
+    1.055 * pow(v, 1 / 2.4) - 0.055
+  }
+}
+
+fn srgb_like_to_linear(value: number) -> number {
+  let v = clamp(value, 0, 1)
+  return if v <= 0.04045 {
+    v / 12.92
+  } else {
+    pow((v + 0.055) / 1.055, 2.4)
+  }
+}
+
+fn contrast_delta(source_value: number) -> number {
+  return if amount >= 0 {
+    amount * (
+      -0.747636 * beta_bump_023_125(source_value) +
+      1.011698 * beta_bump_060_35(source_value)
+    ) / 255
+  } else {
+    amount * (
+      -0.247579 * beta_bump_023_125(source_value) +
+      0.330919 * beta_bump_060_35(source_value)
+    ) / 255
+  }
+}
+
+fn working_luma(color: rgb) -> number {
+  return dot(color, vec3(0.2627, 0.6780, 0.0593))
+}
+
+canonical fn apply_rgb(color: rgb) -> rgb
+requires {
+  input.transfer: linear
+  input.range: extended
+  output.transfer: linear
+  output.range: extended
+} {
+  let source_linear_luma = max(0, working_luma(color))
+  let source_axis = linear_to_srgb_like(source_linear_luma)
+  let target_axis = clamp(source_axis + contrast_delta(source_axis), 0, 1)
+  let target_linear_luma = srgb_like_to_linear(target_axis)
+  return if source_linear_luma <= epsilon {
+    rgb(target_linear_luma, target_linear_luma, target_linear_luma)
+  } else {
+    color * (target_linear_luma / source_linear_luma)
+  }
+}

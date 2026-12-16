@@ -1,0 +1,76 @@
+module ocl.prism.gaussian_blur @ 0
+
+instrument gaussianBlur
+
+// This defines the gaussianBlur instrument under PRISM stewardship, not an
+// aPICT and not a ColorProgram.
+
+const max_radius: i32 = 64
+const epsilon: f32 = 0.000001
+
+parameter sigma: f32 {
+  default: 12
+  range: 0.1..64
+}
+
+port input: image<rgb<f32>> {
+  transfer: linear
+  range: extended
+}
+
+port output: image<rgb<f32>> {
+  transfer: linear
+  range: extended
+}
+
+temporary hblurred: image<rgb<f32>> {
+  lifetime: pass_graph
+}
+
+pass horizontal: separable_stencil {
+  axis: x
+  input: input
+  output: hblurred
+  stencil: gaussian_1d
+  radius: max_radius
+  border: clamp_to_edge
+  read_extent: x[-max_radius..max_radius], y[0..0]
+  threadgroup: line_tile_x
+  local_cache: input + halo_x(max_radius)
+}
+
+pass vertical: separable_stencil {
+  axis: y
+  input: hblurred
+  output: output
+  stencil: gaussian_1d
+  radius: max_radius
+  border: clamp_to_edge
+  read_extent: x[0..0], y[-max_radius..max_radius]
+  threadgroup: line_tile_y
+  local_cache: hblurred + halo_y(max_radius)
+}
+
+fn gaussian_weight(offset: i32, sigma_value: f32) -> f32 {
+  let x = f32(offset)
+  let s = max(sigma_value, epsilon)
+  return exp(0 - (x * x) / (2 * s * s))
+}
+
+stencil fn gaussian_1d(source: image<rgb<f32>>, coord: pixel_coord, axis: axis2) -> rgb<f32> {
+  let weighted = sum offset in -max_radius..max_radius {
+    source.read(coord + axis * offset) * gaussian_weight(offset, sigma)
+  }
+  let normalizer = sum offset in -max_radius..max_radius {
+    gaussian_weight(offset, sigma)
+  }
+  return weighted / normalizer
+}
+
+entry horizontal {
+  return gaussian_1d(input, pixel, axis_x)
+}
+
+entry vertical {
+  return gaussian_1d(hblurred, pixel, axis_y)
+}

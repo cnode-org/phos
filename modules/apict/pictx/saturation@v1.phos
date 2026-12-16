@@ -1,0 +1,205 @@
+module ocl.pictx.saturation @ 1
+
+struct saturation_context {
+  feature_weight_0: number
+  feature_weight_1: number
+  feature_weight_2: number
+  feature_weight_3: number
+  feature_weight_4: number
+  feature_weight_5: number
+  feature_weight_6: number
+  feature_weight_7: number
+  stat_saturation90: number
+  stat_chroma90: number
+  stat_chroma_mean: number
+}
+
+const epsilon: number = 0.000001
+const rank_epsilon: number = 0.00000000000000000000000000000000000000000000000001
+const rank_high_threshold: number = 1.0000000000000002
+const saturation_positive_raw_ceiling: number = 1.4500000476837158
+const saturation_positive_ceiling: number = 1.4500000476837158
+const saturation_chromatic_luma_lift: number = 0.16699999570846558
+const saturation_inverse_hue_lift_weight: number = 0.6660000085830688
+
+parameter amount: number {
+  default: 0
+  range: -100..100
+}
+
+context source_context: saturation_context
+
+fn amount01() -> number {
+  return clamp(abs(amount) / 100, 0, 1)
+}
+
+fn chroma(color: rgb) -> number {
+  return max(color) - min(color)
+}
+
+fn saturation_ratio(color: rgb) -> number {
+  let high = max(color)
+  return if high > epsilon {
+    chroma(color) / high
+  } else {
+    0
+  }
+}
+
+fn rank_low_mask(rank: rank3) -> vec3 {
+  let mid_or_high = rank >= vec3(rank_epsilon, rank_epsilon, rank_epsilon)
+  return select(mid_or_high, vec3(0, 0, 0), vec3(1, 1, 1))
+}
+
+fn rank_mid_mask(rank: rank3) -> vec3 {
+  let mid_or_high = rank >= vec3(rank_epsilon, rank_epsilon, rank_epsilon)
+  let high = rank >= vec3(rank_high_threshold, rank_high_threshold, rank_high_threshold)
+  return select(high, vec3(0, 0, 0), select(mid_or_high, vec3(1, 1, 1), vec3(0, 0, 0)))
+}
+
+fn rank_high_mask(rank: rank3) -> vec3 {
+  let high = rank >= vec3(rank_high_threshold, rank_high_threshold, rank_high_threshold)
+  return select(high, vec3(1, 1, 1), vec3(0, 0, 0))
+}
+
+fn source_factor_constant(color: rgb, context: saturation_context) -> vec3 {
+  let rank = component_rank(color)
+  let low = rank_low_mask(rank)
+  let mid = rank_mid_mask(rank)
+  let high = rank_high_mask(rank)
+  let ratio = saturation_ratio(color)
+  let c = chroma(color)
+  let one = vec3(1, 1, 1)
+  return one * context.feature_weight_0 +
+    vec3(ratio, ratio, ratio) * context.feature_weight_1 +
+    low * context.feature_weight_2 +
+    mid * context.feature_weight_3 +
+    high * context.feature_weight_4 +
+    low * c * context.feature_weight_5 +
+    mid * c * context.feature_weight_6 +
+    high * c * context.feature_weight_7
+}
+
+fn saturation_distance(color: rgb) -> number {
+  return clamp(chroma(color) * 0.65 + saturation_ratio(color) * 0.35, 0, 1)
+}
+
+fn multiply_add(value: number, multiplier: number, addend: number) -> number {
+  return value * multiplier + addend
+}
+
+fn positive_source_scale(color: rgb, distance: number) -> number {
+  let highlight_pressure = smoothstep(0.55, 0.95, max(color)) * smoothstep(0.08, 0.50, chroma(color))
+  return sqrt(distance) * multiply_add(highlight_pressure, 1.5, 1)
+}
+
+fn source_context_scale(color: rgb) -> number {
+  let distance = saturation_distance(color)
+  return if amount >= 0 {
+    positive_source_scale(color, distance)
+  } else {
+    sqrt(distance) * (1 - distance)
+  }
+}
+
+fn chromatic_luma_lift_scale(context: saturation_context) -> number {
+  let saturation90 = context.stat_saturation90 + 0.70
+  let chroma90 = context.stat_chroma90 + 0.55
+  let chroma_mean = context.stat_chroma_mean + 0.25
+  return clamp(0.45 + 0.25 * saturation90 + 0.35 * chroma90 + 0.20 * chroma_mean, 0.35, 1.20)
+}
+
+fn chromatic_luma_pressure(color: rgb) -> number {
+  let c = chroma(color)
+  let color_gate = smoothstep(0.05, 0.35, saturation_ratio(color)) * smoothstep(0.08, 0.65, c)
+  let brightness_gate = smoothstep(0.15, 0.90, max(color))
+  return color_gate * brightness_gate * c
+}
+
+fn chromatic_luma_lift_pressure(color: rgb, context: saturation_context) -> number {
+  return chromatic_luma_pressure(color) * chromatic_luma_lift_scale(context)
+}
+
+fn green_axis_gray(color: rgb) -> number {
+  let clamped = clamp(color, 0, 1)
+  let red = pow(clamped.r, 1.4)
+  let green = pow(clamped.g, 1.4)
+  return pow(clamp((red + 2 * green) / 3, 0, 1), 1 / 1.4)
+}
+
+fn inverse_hue_luma_lift(color: rgb, displacement: number, weight: number) -> rgb {
+  let high = max(color)
+  let deficit = max(rgb(high, high, high) - color, rgb(0, 0, 0))
+  let deficit_sum = deficit.r + deficit.g + deficit.b
+  let neutral = 1 / 3
+  let w = clamp(weight, 0, 1)
+  return if deficit_sum <= epsilon {
+    rgb(displacement, displacement, displacement)
+  } else {
+    rgb(
+      displacement * (neutral * (1 - w) + deficit.r / deficit_sum * w) * 3,
+      displacement * (neutral * (1 - w) + deficit.g / deficit_sum * w) * 3,
+      displacement * (neutral * (1 - w) + deficit.b / deficit_sum * w) * 3
+    )
+  }
+}
+
+fn lifted_source(color: rgb, context: saturation_context) -> rgb {
+  let strength = pow(amount01(), 1.15)
+  let displacement = saturation_chromatic_luma_lift * chromatic_luma_lift_pressure(color, context) * strength
+  return if amount >= 0 {
+    color
+  } else {
+    clamp(color + inverse_hue_luma_lift(color, displacement, saturation_inverse_hue_lift_weight), 0, 1)
+  }
+}
+
+fn saturation_factor(color: rgb, context: saturation_context) -> rgb {
+  let scalar_amount = amount01()
+  let base = if amount < 0 {
+    pow(1 - scalar_amount, 1.05)
+  } else {
+    1 + (clamp(saturation_positive_ceiling, 1, 3) - 1) * pow(scalar_amount, 1.5)
+  }
+  let source_constant = source_factor_constant(color, context)
+  let source_scale = source_context_scale(color)
+  let base_excess = base - 1
+  let positive_excess = multiply_add(length(source_constant) * source_scale, base_excess, base_excess)
+  return if scalar_amount <= epsilon {
+    rgb(1, 1, 1)
+  } else if amount < 0 {
+    clamp(rgb(
+      source_constant.r * source_scale + base,
+      source_constant.g * source_scale + base,
+      source_constant.b * source_scale + base
+    ), 0, 1)
+  } else {
+    rgb(
+      clamp(1 + positive_excess, 1, saturation_positive_raw_ceiling),
+      clamp(1 + positive_excess, 1, saturation_positive_raw_ceiling),
+      clamp(1 + positive_excess, 1, saturation_positive_raw_ceiling)
+    )
+  }
+}
+
+fn scale_around(color: rgb, center: number, factor: rgb) -> rgb {
+  let neutral = rgb(center, center, center)
+  return neutral + (color - neutral) * factor
+}
+
+canonical fn apply_rgb(color: rgb) -> rgb
+requires {
+  input.transfer: linear
+  input.range: extended
+  output.transfer: linear
+  output.range: extended
+} {
+  let lifted = lifted_source(color, source_context)
+  let base_gray = green_axis_gray(lifted)
+  let center = if amount < 0 {
+    base_gray + saturation_chromatic_luma_lift * chromatic_luma_lift_pressure(lifted, source_context)
+  } else {
+    base_gray
+  }
+  return scale_around(lifted, center, saturation_factor(lifted, source_context))
+}

@@ -1,0 +1,107 @@
+module ocl.pictx.levels @ 1
+
+parameter channel_input_offset_r: number { default: 0 }
+parameter channel_input_offset_g: number { default: 0 }
+parameter channel_input_offset_b: number { default: 0 }
+parameter channel_input_divisor_r: number { default: 1 }
+parameter channel_input_divisor_g: number { default: 1 }
+parameter channel_input_divisor_b: number { default: 1 }
+parameter channel_exponent_r: number { default: 1 }
+parameter channel_exponent_g: number { default: 1 }
+parameter channel_exponent_b: number { default: 1 }
+parameter channel_output_scale_r: number { default: 1 }
+parameter channel_output_scale_g: number { default: 1 }
+parameter channel_output_scale_b: number { default: 1 }
+parameter channel_output_offset_r: number { default: 0 }
+parameter channel_output_offset_g: number { default: 0 }
+parameter channel_output_offset_b: number { default: 0 }
+
+parameter master_input_offset: number { default: 0 }
+parameter master_input_divisor: number { default: 1 }
+parameter master_exponent: number { default: 1 }
+parameter master_output_scale: number { default: 1 }
+parameter master_output_offset: number { default: 0 }
+
+fn multiply_add(value: rgb, multiplier: rgb, addend: rgb) -> rgb {
+  return value * multiplier + addend
+}
+
+fn apply_levels_triplet(
+  color: rgb,
+  input_offset: rgb,
+  input_divisor: rgb,
+  exponent: rgb,
+  output_scale: rgb,
+  output_offset: rgb
+) -> rgb {
+  let normalized = (color + input_offset) / input_divisor
+  let input_clamped = clamp(normalized, 0, 1)
+  let corrected = pow(input_clamped, exponent)
+  let output = multiply_add(corrected, output_scale, output_offset)
+  return clamp(output, 0, 1)
+}
+
+fn channel_input_offset() -> rgb {
+  return rgb(channel_input_offset_r, channel_input_offset_g, channel_input_offset_b)
+}
+
+fn channel_input_divisor() -> rgb {
+  return rgb(channel_input_divisor_r, channel_input_divisor_g, channel_input_divisor_b)
+}
+
+fn channel_exponent() -> rgb {
+  return rgb(channel_exponent_r, channel_exponent_g, channel_exponent_b)
+}
+
+fn channel_output_scale() -> rgb {
+  return rgb(channel_output_scale_r, channel_output_scale_g, channel_output_scale_b)
+}
+
+fn channel_output_offset() -> rgb {
+  return rgb(channel_output_offset_r, channel_output_offset_g, channel_output_offset_b)
+}
+
+fn master_input_offset_rgb() -> rgb {
+  return rgb(master_input_offset, master_input_offset, master_input_offset)
+}
+
+fn master_input_divisor_rgb() -> rgb {
+  return rgb(master_input_divisor, master_input_divisor, master_input_divisor)
+}
+
+fn master_exponent_rgb() -> rgb {
+  return rgb(master_exponent, master_exponent, master_exponent)
+}
+
+fn master_output_scale_rgb() -> rgb {
+  return rgb(master_output_scale, master_output_scale, master_output_scale)
+}
+
+fn master_output_offset_rgb() -> rgb {
+  return rgb(master_output_offset, master_output_offset, master_output_offset)
+}
+
+canonical fn apply_rgb(color: rgb) -> rgb
+requires {
+  input.transfer: encoded
+  input.range: bounded
+  output.transfer: encoded
+  output.range: bounded
+} {
+  let channel = apply_levels_triplet(
+    color,
+    channel_input_offset(),
+    channel_input_divisor(),
+    channel_exponent(),
+    channel_output_scale(),
+    channel_output_offset()
+  )
+  return apply_levels_triplet(
+    channel,
+    master_input_offset_rgb(),
+    master_input_divisor_rgb(),
+    master_exponent_rgb(),
+    master_output_scale_rgb(),
+    master_output_offset_rgb()
+  )
+}

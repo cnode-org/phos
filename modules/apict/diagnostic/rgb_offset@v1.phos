@@ -1,0 +1,11 @@
+module diagnostic.rgb_offset @ 1
+
+canonical fn apply_rgb(color: rgb) -> rgb
+requires {
+  input.transfer: linear
+  input.range: extended
+  output.transfer: linear
+  output.range: extended
+} {
+  return color + rgb(0.01, 0, 0)
+}

@@ -1,0 +1,173 @@
+module ocl.pictx.exposure @ 1
+
+struct exposure_context {
+  feature_weight_0: number
+  feature_weight_1: number
+  feature_weight_2: number
+  feature_weight_3: number
+  feature_weight_4: number
+  feature_weight_5: number
+  feature_weight_6: number
+  feature_weight_7: number
+  stat_saturation90: number
+  stat_chroma90: number
+  stat_chroma_mean: number
+}
+
+const epsilon: number = 0.000001
+const rank_epsilon: number = 0.00000000000000000000000000000000000000000000000001
+const rank_high_threshold: number = 1.0000000000000002
+const ln2: number = 0.6931471805599453
+const exposure_shoulder_knee: number = 0.55
+const exposure_shoulder_strength: number = 0.625
+
+parameter exposure_ev: number {
+  default: 0
+  range: -4..4
+}
+
+context source_context: exposure_context
+
+fn chroma(color: rgb) -> number {
+  return max(color) - min(color)
+}
+
+fn saturation_ratio(color: rgb) -> number {
+  let high = max(color)
+  return if high > epsilon {
+    chroma(color) / high
+  } else {
+    0
+  }
+}
+
+fn rank_low_mask(rank: rank3) -> vec3 {
+  let mid_or_high = rank >= vec3(rank_epsilon, rank_epsilon, rank_epsilon)
+  return select(mid_or_high, vec3(0, 0, 0), vec3(1, 1, 1))
+}
+
+fn rank_mid_mask(rank: rank3) -> vec3 {
+  let mid_or_high = rank >= vec3(rank_epsilon, rank_epsilon, rank_epsilon)
+  let high = rank >= vec3(rank_high_threshold, rank_high_threshold, rank_high_threshold)
+  return select(high, vec3(0, 0, 0), select(mid_or_high, vec3(1, 1, 1), vec3(0, 0, 0)))
+}
+
+fn rank_high_mask(rank: rank3) -> vec3 {
+  let high = rank >= vec3(rank_high_threshold, rank_high_threshold, rank_high_threshold)
+  return select(high, vec3(1, 1, 1), vec3(0, 0, 0))
+}
+
+fn source_factor_constant(color: rgb, context: exposure_context) -> vec3 {
+  let rank = component_rank(color)
+  let low = rank_low_mask(rank)
+  let mid = rank_mid_mask(rank)
+  let high = rank_high_mask(rank)
+  let ratio = saturation_ratio(color)
+  let c = chroma(color)
+  let one = vec3(1, 1, 1)
+  return one * context.feature_weight_0 +
+    vec3(ratio, ratio, ratio) * context.feature_weight_1 +
+    low * context.feature_weight_2 +
+    mid * context.feature_weight_3 +
+    high * context.feature_weight_4 +
+    low * c * context.feature_weight_5 +
+    mid * c * context.feature_weight_6 +
+    high * c * context.feature_weight_7
+}
+
+fn chromatic_luma_lift_scale(context: exposure_context) -> number {
+  let saturation90 = context.stat_saturation90 + 0.70
+  let chroma90 = context.stat_chroma90 + 0.55
+  let chroma_mean = context.stat_chroma_mean + 0.25
+  return clamp(0.45 + 0.25 * saturation90 + 0.35 * chroma90 + 0.20 * chroma_mean, 0.35, 1.20)
+}
+
+fn shared_compression_context_weight(context: exposure_context) -> number {
+  return smoothstep(0.84, 0.92, chromatic_luma_lift_scale(context))
+}
+
+fn working_luma(color: rgb) -> number {
+  return dot(color, vec3(0.2627, 0.6780, 0.0593))
+}
+
+fn effective_ev() -> number {
+  let e = clamp(exposure_ev, -4, 4)
+  return if e <= -1 {
+    -4.5 + (e + 4) * 3.275 / 3
+  } else if e <= 0 {
+    -1.225 + (e + 1) * 1.225
+  } else if e <= 1 {
+    e * 1.175
+  } else {
+    1.175 + (e - 1) * 3.0999999999999996 / 3
+  }
+}
+
+fn exposure_gain() -> number {
+  return exp(effective_ev() * ln2)
+}
+
+fn channel_soft_exp(value: number) -> number {
+  let room = 1 - exposure_shoulder_knee
+  let x = (value - exposure_shoulder_knee) / room
+  let continuous_exponent = x * (1 + exposure_shoulder_strength * x) / (1 + x)
+  let compressed = exposure_shoulder_knee + room * (1 - exp(0 - continuous_exponent))
+  return clamp(if value > exposure_shoulder_knee {
+    compressed
+  } else {
+    value
+  }, 0, 1)
+}
+
+fn channel_shoulder(color: rgb) -> rgb {
+  return rgb(channel_soft_exp(color.r), channel_soft_exp(color.g), channel_soft_exp(color.b))
+}
+
+fn shared_axis_scale(axis: number) -> number {
+  return if axis <= epsilon {
+    1
+  } else {
+    channel_soft_exp(axis) / axis
+  }
+}
+
+fn source_context_masked_factor(factor: number, color: rgb, context: exposure_context) -> number {
+  let q = clamp(exposure_ev / 4, 0, 1)
+  let high_slider_gate = smoothstep(0.65, 1, q)
+  let context_family_gate = shared_compression_context_weight(context)
+  let source_pressure = clamp(length(source_factor_constant(color, context)), 0, 1)
+  let source_luma_pressure = smoothstep(0.45, 0.90, max(0, working_luma(color)))
+  let protection = clamp(
+    0.16 * high_slider_gate * context_family_gate * source_pressure * source_luma_pressure,
+    0,
+    0.18
+  )
+  return 1 + (factor - 1) * (1 - protection)
+}
+
+canonical fn apply_rgb(color: rgb) -> rgb
+requires {
+  input.transfer: linear
+  input.range: extended
+  output.transfer: linear
+  output.range: extended
+} {
+  let slider = clamp(exposure_ev, -4, 4)
+  let gain = exposure_gain()
+  let factor = if slider > 0 {
+    source_context_masked_factor(gain, color, source_context)
+  } else {
+    gain
+  }
+  let wide = color * factor
+  let positive = channel_shoulder(wide) +
+    (wide * shared_axis_scale(max(0, working_luma(wide))) - channel_shoulder(wide)) *
+    shared_compression_context_weight(source_context)
+  return if abs(slider) <= epsilon {
+    color
+  } else if slider <= 0 {
+    max(wide, rgb(0, 0, 0))
+  } else {
+    positive
+  }
+}

@@ -1,0 +1,68 @@
+module ocl.prism.box_blur @ 0
+
+instrument boxBlur
+
+// This defines the boxBlur instrument under PRISM stewardship, not an aPICT and
+// not a ColorProgram.
+
+const max_radius: i32 = 64
+
+port input: image<rgb<f32>> {
+  transfer: linear
+  range: extended
+}
+
+port output: image<rgb<f32>> {
+  transfer: linear
+  range: extended
+}
+
+temporary hblurred: image<rgb<f32>> {
+  lifetime: pass_graph
+}
+
+pass horizontal: separable_stencil {
+  axis: x
+  input: input
+  output: hblurred
+  stencil: box_1d
+  radius: max_radius
+  border: clamp_to_edge
+  read_extent: x[-max_radius..max_radius], y[0..0]
+  threadgroup: line_tile_x
+  local_cache: input + halo_x(max_radius)
+}
+
+pass vertical: separable_stencil {
+  axis: y
+  input: hblurred
+  output: output
+  stencil: box_1d
+  radius: max_radius
+  border: clamp_to_edge
+  read_extent: x[0..0], y[-max_radius..max_radius]
+  threadgroup: line_tile_y
+  local_cache: hblurred + halo_y(max_radius)
+}
+
+fn box_weight(offset: i32) -> f32 {
+  return 1
+}
+
+stencil fn box_1d(source: image<rgb<f32>>, coord: pixel_coord, axis: axis2) -> rgb<f32> {
+  let weighted = sum offset in -max_radius..max_radius {
+    source.read(coord + axis * offset) * box_weight(offset)
+  }
+  let normalizer = sum offset in -max_radius..max_radius {
+    box_weight(offset)
+  }
+  return weighted / normalizer
+}
+
+entry horizontal {
+  return box_1d(input, pixel, axis_x)
+}
+
+entry vertical {
+  return box_1d(hblurred, pixel, axis_y)
+}
